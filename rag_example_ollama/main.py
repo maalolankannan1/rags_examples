@@ -1,9 +1,8 @@
 import asyncio
 
-from envs.venv.Lib.random import sample
 from langchain_ollama.llms import OllamaLLM
 from langchain_core.prompts import ChatPromptTemplate
-from ragas.embeddings import LangchainEmbeddingsWrapper
+from ragas.embeddings import LangchainEmbeddingsWrapper, BaseRagasEmbedding, embedding_factory
 from ragas.llms import LangchainLLMWrapper
 
 from vector import retriever, embeddings
@@ -12,8 +11,11 @@ from datasets import Dataset
 from ragas.llms import llm_factory
 from openai import AsyncOpenAI, OpenAI
 from ragas.metrics import NumericMetric
-from ragas.metrics.collections import Faithfulness, ContextPrecision
-# from ragas.metrics import Faithfulness
+from ragas.metrics.collections import Faithfulness, ContextPrecision, AnswerRelevancy
+from deepeval.metrics import FaithfulnessMetric, ContextualRecallMetric, ContextualPrecisionMetric, HallucinationMetric
+from deepeval import evaluate
+from deepeval.models import OllamaModel
+from deepeval.test_case import LLMTestCase
 
 model = OllamaLLM(model="llama3.2")
 client = AsyncOpenAI(
@@ -66,14 +68,31 @@ async def evaluate_response():
     cp_score = await context_precision.ascore(user_input=evaluation_data["question"][0],
                                               reference="The pepperoni pizza is delicious. The pieces of pepperoni are spread well and looks good. It takes around 30 minutes for the pizza to get delivered.",
                                               retrieved_contexts=evaluation_data["contexts"][0])
-    print(f"Context Precision Score: {cp_score.value}")
+    print(f"Context Precision Score: {cp_score.value} Reason : {cp_score.reason}")
+    answer_relevancy = AnswerRelevancy(llm=llm, embeddings=embedding_factory("openai", "mxbai-embed-large", client=client))
+    answer_relevancy_score = await answer_relevancy.ascore(user_input=evaluation_data["question"][0],
+                                                           response=evaluation_data["answer"][0])
+    print(f"Answer Relevancy Score: {answer_relevancy_score.value}\n reason {answer_relevancy_score.reason}")
+    # NumericMetric to get default score between 0 and 1
     metric = NumericMetric(
         name="faithfulness",
-        prompt="Measure the trust that the response is generated based on the documents only and no outside data. Give a score between 0.0 to 1.0. Response {answer} Source Documents {contexts}"
+        prompt="Measure the trust that the response is generated based on the documents only and no outside data. Give a score between 0.0 to 1.0. Response {answer} Source Documents {contexts}",
+        allowed_values=(0.0, 1.0)
     )
     result = await metric.ascore(llm=llm,
                            answer=evaluation_data["answer"][0], contexts=evaluation_data["contexts"][0])
-    print(f"Faithfullness score from Numeric metric : {result}")
+    print(f"Faithfulness score from Numeric metric : {result} \n reason {result.reason}")
+
+def deepeval_evaluation():
+    model = OllamaModel(model="llama3.2")
+    test_case = LLMTestCase(
+        input=evaluation_data["question"][0],
+        actual_output=evaluation_data["answer"][0],
+        context=evaluation_data["contexts"][0],
+        retrieval_context=evaluation_data["contexts"][0],
+        expected_output="The pepperoni pizza is delicious. The pieces of pepperoni are spread well and looks good. It takes around 30 minutes for the pizza to get delivered."
+    )
+    evaluate([test_case], metrics = [FaithfulnessMetric(model=model), HallucinationMetric(model=model), ContextualRecallMetric(model=model), ContextualPrecisionMetric(model=model)])
 
 
 if evaluation_data["ground_truth"]:
@@ -85,8 +104,8 @@ if evaluation_data["ground_truth"]:
     # print(eval_result)
     # df = eval_result.to_pandas()
     # print(df)
-    # NumericMetric to get default score between 0 and 1
     asyncio.run(evaluate_response())
+    deepeval_evaluation()
 
 # if __name__ == "__main__":
 
